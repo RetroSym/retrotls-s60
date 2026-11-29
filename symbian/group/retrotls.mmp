@@ -1,0 +1,27 @@
+// retrotls.pyd: HTTPS (TLS 1.2, BearSSL) downloads for Python for S60 1.4.5,
+// S60 3rd Edition FP1 and FP2. Python loads it with "import retrotls" (or
+// imp.load_dynamic("retrotls", "retrotls.pyd")) from \sys\bin.
+// The C core (rtlscore.lib) and BearSSL (bearssl.lib) are built by
+// ../../build.sh with arm-none-symbianelf-gcc into epoc32/release/armv5/urel.
+TARGET          retrotls.pyd
+TARGETTYPE      dll
+UID             0x1000008d 0xE7A3D5F3
+// A PYD needs at least the capabilities of the process that loads it:
+// all the user-grantable ones, so any self-signed app can load it.
+CAPABILITY      LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment Location
+VENDORID        0
+EPOCALLOWDLLDATA
+
+SOURCEPATH      ..\src
+SOURCE          retrotls.cpp
+
+USERINCLUDE     ..\src ..\..\core
+SYSTEMINCLUDE   \epoc32\include
+SYSTEMINCLUDE   \epoc32\include\python
+SYSTEMINCLUDE   \epoc32\include\libc
+
+STATICLIBRARY   rtlscore.lib bearssl.lib
+LIBRARY         python222.lib euser.lib efsrv.lib esock.lib insock.lib commdb.lib hal.lib random.lib
+
+// the export list (initretrotls at ordinal 1) is ..\eabi\retrotls.def
+NOSTRICTDEF

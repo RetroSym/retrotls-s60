@@ -1,0 +1,3 @@
+build/
+test/pys60/cert/
+*.pem
