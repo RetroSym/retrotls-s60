@@ -14,7 +14,7 @@ can download straight from GitHub (`github.com`, `github.io`,
 |---|---|
 | Portable core (`core/`) | **Tested on the PC** against the real servers, 11/11 tests pass (below) |
 | PC harness `rtls_get` (`tests/`) | Works |
-| Symbian glue, `retrotls.pyd` (`symbian/`) | **Compiles and links** with the FP1 SDK (shipped) and the FP2 SDK. **Not run on a phone yet** |
+| Symbian glue, `retrotls.pyd` (`symbian/`) | **Compiles and links** with the FP1 SDK (shipped) and the FP2 SDK. **Verified on a real Nokia N79**: 4/4 phone tests (github.io, GitHub release with redirect, expired and wrong-host refused) and RetroStore 0.7.0 downloads (2 MB app). N82 not tested yet |
 | Test app `dist/RetroTLS-test.sis` | Built, platform dependency checked. **Not installed on a phone yet** |
 
 Nothing here has run on the N79 or N82 yet. The PC tests show that the TLS, certificate,
