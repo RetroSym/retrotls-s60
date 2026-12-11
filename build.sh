@@ -213,8 +213,39 @@ build_sis() {
     cp build/py25/out/kf_retrotls.pyd dist/kf_retrotls.pyd
     extra=kf_retrotls.pyd
   fi
+  [ -f dist/RetroTLS-test-pys60-2.0.sis ] && extra="$extra RetroTLS-test-pys60-2.0.sis"
   (cd dist && sha256sum RetroTLS-test.sis retrotls.pyd retrotls_fp2build.pyd $extra > SHA256SUMS.txt)
   ls -l dist
+}
+
+# dist/RetroTLS-test-pys60-2.0.sis: the same test app for Python for S60 2.0
+# (Nokia 808), with kf_retrotls.pyd (build/py25/out). Packaged with the 2.0
+# packager that SymbioLink generates (scripts/ensymble20.py); self-signed with
+# the test cert; depends only on platform 0x101F7961 and the 2.0 runtime.
+build_sis20() {
+  VERSION=$(sed -n 's/^VERSION = u"\([0-9.]*\)".*/\1/p' test/pys60/retrotls_test.py)
+  T=${PYS60_20:-$TC/pys60-2.0.0}
+  [ -f build/py25/out/kf_retrotls.pyd ] || { echo "no build/py25/out/kf_retrotls.pyd: ./build.sh pyd"; exit 1; }
+  [ -f test/pys60/cert/retrotls_key.pem ] || { echo "no test cert: run ./build.sh sis first"; exit 1; }
+  rm -rf build/sis20 && mkdir -p build/sis20/app/extras/sys/bin
+  cp test/pys60/retrotls_test.py build/sis20/app/default.py
+  cp build/py25/out/kf_retrotls.pyd build/sis20/app/extras/sys/bin/
+  ENS20=$HERE/build/sis20/ensymble20
+  "$PY" "$NOKIA/symbiolink/scripts/ensymble20.py" "$T/src/src/tools/py2sis/ensymble" \
+    "$T/packager/PythonForS60" "$ENS20" >/dev/null
+  (cd "$ENS20" && "$PY" ensymble.py py2sis --uid=$TEST_UID --appname=RetroTLStest \
+    --version="$VERSION" --caption="RetroTLS test" --shortcaption="RetroTLS" --vendor=RetroTLS \
+    --icon="$HERE/test/pys60/icon.svg" \
+    --caps=NetworkServices+LocalServices+ReadUserData+WriteUserData+UserEnvironment \
+    --heapsize=4k,4M --sourcecode --mode=pys60 --platform-uid=0x101f7961 \
+    --extrasdir=extras --cert="$HERE/test/pys60/cert/retrotls_cert.pem" \
+    --privkey="$HERE/test/pys60/cert/retrotls_key.pem" \
+    "$HERE/build/sis20/app" "$HERE/dist/RetroTLS-test-pys60-2.0.sis" </dev/null) \
+    >build/sis20/py2sis.log 2>&1 || { cat build/sis20/py2sis.log; exit 1; }
+  python3 tools/check_sis_platform.py dist/RetroTLS-test-pys60-2.0.sis
+  (cd dist && sha256sum RetroTLS-test.sis RetroTLS-test-pys60-2.0.sis retrotls.pyd \
+    retrotls_fp2build.pyd kf_retrotls.pyd > SHA256SUMS.txt)
+  ls -l dist/RetroTLS-test-pys60-2.0.sis
 }
 
 need_bearssl() {
@@ -230,6 +261,7 @@ case $what in
   core) need_bearssl; gen_ta; build_core_pc; build_core_symbian ;;
   pyd) need_bearssl; gen_ta; build_core_symbian; build_pyd ;;
   sis) build_sis ;;
+  sis20) build_sis20 ;;
   all) need_bearssl; gen_ta; build_core_pc; build_core_symbian; build_pyd; build_sis ;;
-  *) echo "usage: build.sh [all|bearssl|pc|core|pyd|sis]"; exit 2 ;;
+  *) echo "usage: build.sh [all|bearssl|pc|core|pyd|sis|sis20]"; exit 2 ;;
 esac

@@ -1,5 +1,6 @@
 # RetroTLS test 0.1.0: checks retrotls.pyd (HTTPS / TLS 1.2 downloads) on an
-# S60 3rd Edition phone with Python for S60 1.4.5 (Python 2.2).
+# S60 3rd Edition phone with Python for S60 1.4.5 (Python 2.2), or with
+# Python for S60 2.0 (Nokia 808; kf_retrotls.pyd, see build.sh sis20).
 # Downloads catalog.txt and RetroCamKey.sis to E:\ (C:\Data\ without a card),
 # checks the sizes, then checks that two bad certificates are refused.
 # Everything goes to E:\retrotls_log.txt as well as the screen.
@@ -173,9 +174,16 @@ def run_default():
 
 
 def run_ap():
+    apid = None
     try:
-        import socket
-        apid = socket.select_access_point()
+        import btsocket          # Python for S60 2.0
+        apid = btsocket.select_access_point()
+    except ImportError:
+        try:
+            import socket
+            apid = socket.select_access_point()
+        except:
+            apid = None
     except:
         apid = None
     if apid is None:

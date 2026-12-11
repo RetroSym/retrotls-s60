@@ -34,6 +34,13 @@ can download straight from GitHub (`github.com`, `github.io`,
   music.youtube.com, i.ytimg.com JPEG).
 - RetroTLS-test SIS 0.2.0 rebuilt (FP1 pyd inside, as before); not run on a
   phone again for this release.
+- New `RetroTLS-test-pys60-2.0.sis` (`./build.sh sis20`): the same test app for
+  Python for S60 2.0 with `kf_retrotls.pyd`. **4/4 passed on a real Nokia 808**
+  (Symbian Belle, firmware 112.020.0311, Wi-Fi access point, 2026-12-11):
+  catalog.txt from github.io, RetroCamKey.sis through GitHub's 302 redirect
+  (13452 bytes), expired certificate refused (X509_EXPIRED), wrong host
+  refused (X509_BAD_SERVER_NAME). Use Options > Run with access point on the
+  808; its default connection does not start on its own.
 
 ## Status (2026-11-29, version 0.1.0)
 
