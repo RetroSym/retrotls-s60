@@ -25,7 +25,7 @@ can download straight from GitHub (`github.com`, `github.io`,
 - `kf_retrotls.pyd`: the same source built for Python for S60 2.0 (Python 2.5,
   `retrotls_py25.mmp`, UID 0xE7A3D502) against the S60 3.2 SDK with the PyS60
   2.0 plug-in (`symbian-s60v3-toolchain/s60_32`). `./build.sh pyd` builds all
-  three (FP1, FP2, py25). Shipped inside RetroYTM; on a real Nokia 808 it
+  three (FP1, FP2, py25). Shipped inside [RetroYTM](https://github.com/manojanasuri16/RetroYTM); on a real Nokia 808 it
   loads and carries RetroYTM's API calls, thumbnails and song downloads.
 - Connect tries every IPv4 address of a host (short per-address timeout;
   this was the unreleased 0.1.1).
