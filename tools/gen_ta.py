@@ -20,6 +20,10 @@ DEFAULT = [
     "/etc/ssl/certs/USERTrust_ECC_Certification_Authority.pem",
     "/etc/ssl/certs/Sectigo_Public_Server_Authentication_Root_R46.pem",
     "/etc/ssl/certs/Sectigo_Public_Server_Authentication_Root_E46.pem",
+    # Google Trust Services (0.2.0): youtube.com, googlevideo.com, ytimg.com,
+    # googleusercontent.com (RSA chain via WR2 -> R1, ECDSA via WE2 -> R4)
+    "/etc/ssl/certs/GTS_Root_R1.pem",
+    "/etc/ssl/certs/GTS_Root_R4.pem",
 ]
 
 OID_RSA = "1.2.840.113549.1.1.1"

@@ -9,7 +9,7 @@ import os
 import e32
 import appuifw
 
-VERSION = u"0.1.0"
+VERSION = u"0.2.0"
 
 if os.path.exists("E:\\"):
     ROOT = "E:\\"

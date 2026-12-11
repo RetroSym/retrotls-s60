@@ -32,6 +32,28 @@ if $B -t 2010-01-01 https://manojanasuri16.github.io/RetroArchive/catalog.txt "$
    grep -q "before the build date" "$O/t2010.log"; then ok "clock in 2010 -> build date used"
 else bad "clock in 2010"; fi
 
+# 5. (0.2.0) Range GET: 206 with exactly the asked bytes, equal to the full file's
+if $B -H "Range: bytes=100-1123" https://manojanasuri16.github.io/RetroArchive/catalog.txt "$O/range.txt" >"$O/range.out" 2>"$O/range.log" &&
+   grep -q "http=206" "$O/range.out" && [ "$(wc -c <"$O/range.txt")" = 1024 ] &&
+   [ "$(tail -c +101 "$O/catalog.txt" | head -c 1024 | sha256sum)" = "$(sha256sum <"$O/range.txt")" ]; then
+  ok "Range GET: 206, 1024 bytes, same as the full file"
+else bad "Range GET: $(head -1 "$O/range.out")"; fi
+
+# 6. (0.2.0) POST with headers and a JSON body (Google Trust Services chain)
+printf '%s' '{"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20251201.01.00","hl":"en","gl":"US"}},"query":"test"}' >"$O/post.body"
+if $B -H "Content-Type: application/json" -H "User-Agent: Mozilla/5.0" \
+      -H "X-Goog-FieldMask: contents.tabbedSearchResultsRenderer.tabs.tabRenderer.title" \
+      -D "$O/post.body" "https://music.youtube.com/youtubei/v1/search?prettyPrint=false" "$O/post.json" >"$O/post.out" 2>"$O/post.log" &&
+   grep -q "tabbedSearchResultsRenderer" "$O/post.json" && grep -q "^\[.*\] POST https://" "$O/post.log"; then
+  ok "POST JSON to music.youtube.com: $(wc -c <"$O/post.json") bytes"
+else bad "POST: $(head -1 "$O/post.out")"; fi
+
+# 7. (0.2.0) an image from i.ytimg.com (GTS chain), default User-Agent replaced
+if $B -H "User-Agent: RetroYTM-test" https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg "$O/thumb.jpg" >/dev/null 2>"$O/thumb.log" &&
+   [ "$(head -c 3 "$O/thumb.jpg" | od -An -tx1 | tr -d ' ')" = "ffd8ff" ]; then
+  ok "i.ytimg.com JPEG: $(wc -c <"$O/thumb.jpg") bytes"
+else bad "i.ytimg.com: $(tail -1 "$O/thumb.log")"; fi
+
 # must fail: expect "code=-4 detail=N"
 must_fail() {   # $1 detail, $2 label, rest = rtls_get args
   d=$1; l=$2; shift 2

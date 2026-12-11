@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define RTLS_VERSION "0.1.0"
+#define RTLS_VERSION "0.2.0"
 
 /* result codes (rtls_result.code) */
 #define RTLS_OK            0
@@ -88,6 +88,18 @@ typedef struct {
 	char message[200];  /* human-readable result */
 } rtls_result;
 
+/* Optional request details for rtls_request() (0.2.0). NULL fields mean
+ * the defaults of rtls_get(). */
+typedef struct {
+	const char *method;          /* "GET" (default) or "POST" */
+	/* Extra header lines, "Name: value" separated by "\r\n" (no
+	 * trailing CRLF), e.g. "Range: bytes=0-1023". A User-Agent or Accept
+	 * line given here replaces the default one. */
+	const char *headers;
+	const unsigned char *body;   /* request body (POST), may be NULL */
+	size_t body_len;
+} rtls_req;
+
 /* Everything the client needs (about 32 KB); the caller allocates it
  * (heap, not stack) and passes it to rtls_get(). No other memory is used
  * except ~6 KB of stack inside BearSSL (RSA 4096 checks). */
@@ -104,6 +116,14 @@ void rtls_init(rtls_ctx *c);
  * (and logged). Follows up to RTLS_MAX_REDIRECTS redirects. */
 int rtls_get(rtls_ctx *c, const char *url, const rtls_io *io,
 	unsigned long now_days, unsigned long now_secs, rtls_result *res);
+
+/* Like rtls_get, with a method, extra headers and a body. A 2xx answer
+ * (206 for a Range request too) is a success. On a 301/302/303 redirect a
+ * POST becomes a GET without a body; 307/308 keep the method and body.
+ * req may be NULL (= rtls_get). */
+int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
+	const rtls_io *io, unsigned long now_days, unsigned long now_secs,
+	rtls_result *res);
 
 /* helpers */
 unsigned long rtls_days_from_civil(int y, int m, int d);

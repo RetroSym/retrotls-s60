@@ -8,6 +8,33 @@ native Python module, `retrotls.pyd`. With it, PyS60 apps such as RetroStore
 can download straight from GitHub (`github.com`, `github.io`,
 `release-assets.githubusercontent.com`) without a plain-HTTP relay.
 
+## 0.2.0 (2026-12-11)
+
+- New call `request(url, path, headers, body[, iap[, flags]])`: extra request
+  headers (`"Name: value"` lines joined by `"\r\n"`; a `User-Agent` or `Accept`
+  line replaces the default one), a POST body (empty body = GET), and the flag
+  `retrotls.APPEND` (write after the end of an existing file; on failure the
+  file is cut back to its old size instead of deleted). `start()` is unchanged.
+  206 answers to a `Range` request count as success. On a 301/302/303 redirect a
+  POST becomes a GET without body; 307/308 keep both.
+- Core: `rtls_request(ctx, url, &req, io, days, secs, &res)` with
+  `rtls_req {method, headers, body, body_len}`; `rtls_get` = `rtls_request` with
+  no request details.
+- Two more roots: GTS Root R1 and GTS Root R4 (Google Trust Services: youtube.com,
+  googlevideo.com, ytimg.com, googleusercontent.com). 8 roots in all.
+- `kf_retrotls.pyd`: the same source built for Python for S60 2.0 (Python 2.5,
+  `retrotls_py25.mmp`, UID 0xE7A3D502) against the S60 3.2 SDK with the PyS60
+  2.0 plug-in (`symbian-s60v3-toolchain/s60_32`). `./build.sh pyd` builds all
+  three (FP1, FP2, py25). Shipped inside RetroYTM; on a real Nokia 808 it
+  loads and carries RetroYTM's API calls, thumbnails and song downloads.
+- Connect tries every IPv4 address of a host (short per-address timeout;
+  this was the unreleased 0.1.1).
+- PC harness: `rtls_get [-X METHOD] [-H 'Name: value']... [-D BODYFILE] URL OUT`.
+  `tests/run_pc.sh`: 14/14 pass (new: Range GET 206, POST JSON to
+  music.youtube.com, i.ytimg.com JPEG).
+- RetroTLS-test SIS 0.2.0 rebuilt (FP1 pyd inside, as before); not run on a
+  phone again for this release.
+
 ## Status (2026-11-29, version 0.1.0)
 
 | Part | State |
@@ -27,14 +54,15 @@ entropy code has only been compiled.
   ChaCha20-Poly1305, AES-128-GCM, AES-128-CBC-SHA256, and RSA AES-128-GCM and
   AES-128-CBC-SHA256 as a fallback. Curves are BearSSL's defaults (P-256, P-384, P-521, X25519).
 - Sends SNI and checks the host name in the certificate (BearSSL x509 minimal).
-- Six roots are built in, generated from `/etc/ssl/certs` by `tools/gen_ta.py`: ISRG Root X1 and X2,
-  USERTrust RSA and ECC, and Sectigo Public Server Authentication Root R46 and E46.
+- Eight roots are built in, generated from `/etc/ssl/certs` by `tools/gen_ta.py`: ISRG Root X1 and X2,
+  USERTrust RSA and ECC, Sectigo Public Server Authentication Root R46 and E46, and
+  GTS Root R1 and R4.
   See `docs/HOSTS.md` for which host needs which root.
 - Certificate time: the caller passes the time in (on the phone, the UTC clock). If that
   is earlier than the build date, which happens when the phone's date was set back
   for an install, the build date is used and a log line says so. A clock far in the
   future still fails with `X509_EXPIRED`.
-- HTTP/1.1 GET with `Host`, `User-Agent: RetroTLS/0.1.0`, `Accept-Encoding:
+- HTTP/1.1 GET (or any method with `request()`) with `Host`, `User-Agent: RetroTLS/<version>`, `Accept-Encoding:
   identity` and `Connection: close`. Follows up to 5 redirects (301/302/303/307/308;
   absolute, `//host` and relative `Location`; never down to `http://`). Handles
   `Content-Length`, chunked bodies, and bodies that end when the server closes.

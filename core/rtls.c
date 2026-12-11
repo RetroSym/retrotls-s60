@@ -603,10 +603,41 @@ static void inject_entropy(rtls_ctx *c)
 	memset(fresh, 0, sizeof fresh);
 }
 
+/* 1 if the extra header block has a line starting with name: */
+static int has_header(const char *hdrs, const char *name)
+{
+	const char *p = hdrs;
+	size_t n = strlen(name);
+	if (!p) return 0;
+	while (*p) {
+		if (prefix_ci(p, name) && p[n] == ':') return 1;
+		while (*p && *p != '\n') p++;
+		if (*p) p++;
+	}
+	return 0;
+}
+
 int rtls_get(rtls_ctx *c, const char *url, const rtls_io *io,
 	unsigned long now_days, unsigned long now_secs, rtls_result *res)
 {
+	return rtls_request(c, url, 0, io, now_days, now_secs, res);
+}
+
+int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
+	const rtls_io *io, unsigned long now_days, unsigned long now_secs,
+	rtls_result *res)
+{
 	int hop;
+	const char *method = "GET";
+	const char *xh = 0;
+	const unsigned char *body = 0;
+	size_t blen = 0;
+	if (req) {
+		if (req->method && req->method[0]) method = req->method;
+		xh = (req->headers && req->headers[0]) ? req->headers : 0;
+		body = req->body;
+		blen = req->body ? req->body_len : 0;
+	}
 	memset(res, 0, sizeof *res);
 	res->total = -1;
 	c->io = io;
@@ -638,7 +669,8 @@ int rtls_get(rtls_ctx *c, const char *url, const rtls_io *io,
 		const char *target = io->connect_host ? io->connect_host : c->host;
 		{
 			LOG_BEGIN(c, l);
-			sb_s(&l, "GET https://");
+			sb_s(&l, method);
+			sb_s(&l, " https://");
 			sb_s(&l, c->host);
 			if (c->port != 443) { sb_c(&l, ':'); sb_l(&l, c->port); }
 			/* the path can be a long signed query: log its start only */
@@ -670,11 +702,27 @@ int rtls_get(rtls_ctx *c, const char *url, const rtls_io *io,
 			sb ps;
 			sb_init(&ps, port, sizeof port);
 			if (c->port != 443) { sb_c(&ps, ':'); sb_l(&ps, c->port); }
-			if (wr(c, "GET ") < 0 || wr(c, c->path) < 0 ||
+			char clen_s[24];
+			int bad = 0;
+			sb cs;
+			sb_init(&cs, clen_s, sizeof clen_s);
+			sb_l(&cs, (long)blen);
+			bad = wr(c, method) < 0 || wr(c, " ") < 0 || wr(c, c->path) < 0 ||
 			    wr(c, " HTTP/1.1\r\nHost: ") < 0 || wr(c, c->host) < 0 || wr(c, port) < 0 ||
-			    wr(c, "\r\nUser-Agent: RetroTLS/" RTLS_VERSION "\r\nAccept: */*\r\n"
-			          "Accept-Encoding: identity\r\nConnection: close\r\n\r\n") < 0 ||
-			    br_sslio_flush(&c->ioc) < 0)
+			    wr(c, "\r\n") < 0;
+			if (!bad && !has_header(xh, "user-agent"))
+				bad = wr(c, "User-Agent: RetroTLS/" RTLS_VERSION "\r\n") < 0;
+			if (!bad && !has_header(xh, "accept"))
+				bad = wr(c, "Accept: */*\r\n") < 0;
+			if (!bad && xh)
+				bad = wr(c, xh) < 0 || wr(c, "\r\n") < 0;
+			if (!bad && (body || method[0] == 'P'))
+				bad = wr(c, "Content-Length: ") < 0 || wr(c, clen_s) < 0 || wr(c, "\r\n") < 0;
+			if (!bad)
+				bad = wr(c, "Accept-Encoding: identity\r\nConnection: close\r\n\r\n") < 0;
+			if (!bad && blen)
+				bad = br_sslio_write_all(&c->ioc, body, blen) < 0;
+			if (bad || br_sslio_flush(&c->ioc) < 0)
 				return tls_fail(c, res, 0);
 		}
 		{
@@ -744,6 +792,11 @@ int rtls_get(rtls_ctx *c, const char *url, const rtls_io *io,
 				return finish(c, res, RTLS_E_URL, status);
 			}
 			res->redirects = hop + 1;
+			if (status != 307 && status != 308 && method[0] == 'P') {
+				method = "GET";   /* like browsers: the body is not sent again */
+				body = 0;
+				blen = 0;
+			}
 			{
 				LOG_BEGIN(c, l);
 				sb_s(&l, "redirect ");

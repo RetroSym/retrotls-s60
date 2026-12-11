@@ -1,0 +1,29 @@
+// kf_retrotls.pyd: the same module built for Python for S60 2.0 (Python 2.5,
+// python25.dll; touch phones such as the Nokia 808). PyS60 2.0's site.py
+// loads "retrotls" with imp.load_dynamic('retrotls', 'kf_retrotls.pyd') and
+// calls ordinal 1, so only the file name, the headers and the import library
+// differ from retrotls.mmp; the source is shared. Built against the S60 3.2
+// SDK that has the PyS60 2.0 plug-in (symbian-s60v3-toolchain/s60_32), see
+// symbiolink/docs/PYS60-2.0.md. Own UID 0xE7A3D502 (UIDS.md).
+TARGET          kf_retrotls.pyd
+TARGETTYPE      dll
+UID             0x1000008d 0xE7A3D502
+CAPABILITY      LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment Location
+VENDORID        0
+EPOCALLOWDLLDATA
+
+SOURCEPATH      ..\src
+SOURCE          retrotls.cpp
+
+USERINCLUDE     ..\src ..\..\core
+SYSTEMINCLUDE   \epoc32\include
+SYSTEMINCLUDE   \epoc32\include\python25
+SYSTEMINCLUDE   \epoc32\include\stdapis
+SYSTEMINCLUDE   \epoc32\include\libc
+
+STATICLIBRARY   rtlscore.lib bearssl.lib
+LIBRARY         python25.lib euser.lib efsrv.lib esock.lib insock.lib commdb.lib hal.lib random.lib
+
+// the export list (initretrotls at ordinal 1) is ..\eabi\retrotls.def
+DEFFILE         ..\eabi\retrotls.def
+NOSTRICTDEF

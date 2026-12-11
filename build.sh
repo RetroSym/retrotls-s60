@@ -19,6 +19,9 @@ NOKIA=$(cd .. && pwd)
 SDK=${SDK:-$NOKIA/symbian-sdk}
 TC=${TC:-$NOKIA/symbian-s60v3-toolchain}
 BSSL=third_party/bearssl
+# Symbian targets "label|EPOCROOT|compiler bin": fp2 (N79), fp1 (N82) for
+# PyS60 1.4.5, py25 = the S60 3.2 SDK with the PyS60 2.0 plug-in (808)
+TARGETS="fp2|$SDK/s60_32/|$SDK/csl-gcc/bin fp1|$TC/s60_31/|$TC/csl-gcc/bin py25|$TC/s60_32/|$TC/csl-gcc/bin"
 
 BR_DEFS="-DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_WIN32_RAND=0 \
  -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 -DBR_RDRAND=0 -DBR_64=0 \
@@ -43,7 +46,7 @@ compile_bearssl() {
 
 build_bearssl() {
   # Symbian (FP2 and FP1)
-  for t in "fp2|$SDK/s60_32/|$SDK/csl-gcc/bin" "fp1|$TC/s60_31/|$TC/csl-gcc/bin"; do
+  for t in $TARGETS; do
     label=${t%%|*}; rest=${t#*|}; root=${rest%%|*}; bin=${rest#*|}
     mkdir -p "build/$label"
     (
@@ -96,7 +99,7 @@ build_core_pc() {
 
 # rtlscore.lib (core + trust anchors) for both EPOCROOTs, same flags as bearssl.lib
 build_core_symbian() {
-  for t in "fp2|$SDK/s60_32/|$SDK/csl-gcc/bin" "fp1|$TC/s60_31/|$TC/csl-gcc/bin"; do
+  for t in $TARGETS; do
     label=${t%%|*}; rest=${t#*|}; root=${rest%%|*}; bin=${rest#*|}
     (
       export EPOCROOT=$root
@@ -122,13 +125,17 @@ build_core_symbian() {
 
 # --------------------------------------------------------------- pyd
 # retrotls.pyd through abld, in a scratch copy per SDK (abld writes per-SDK
-# files next to the .mmp): build/<label>/pyd. $1 label, $2 EPOCROOT, $3 PATH
+# files next to the .mmp): build/<label>/pyd. $1 label, $2 EPOCROOT, $3 PATH,
+# $4 mmp name (default retrotls), $5 output name (default retrotls.pyd)
 build_pyd_with() {
   label=$1
+  mmp=${4:-retrotls}
+  pyd=${5:-retrotls.pyd}
   rm -rf "build/$label/pyd"
   mkdir -p "build/$label/pyd" "build/$label/out"
   cp -r symbian core "build/$label/pyd/"
-  rm -f "$2epoc32/release/gcce/urel/retrotls.pyd"
+  printf 'PRJ_PLATFORMS\nGCCE\n\nPRJ_MMPFILES\n%s.mmp\n' "$mmp" >"build/$label/pyd/symbian/group/bld.inf"
+  rm -f "$2epoc32/release/gcce/urel/$pyd"
   (
     export EPOCROOT=$2
     export PATH=$3:$PATH
@@ -138,19 +145,25 @@ build_pyd_with() {
   rel="$2epoc32/release/gcce/urel"
   # abld does not always return an error code: look at what it produced
   if grep -qE "\*\*\*|error:|Error:|undefined reference" "build/$label/pyd.log" ||
-     [ ! -f "$rel/retrotls.pyd" ]; then
-    echo "$label: retrotls.pyd build failed:"
+     [ ! -f "$rel/$pyd" ]; then
+    echo "$label: $pyd build failed:"
     grep -E "\*\*\*|error|Error|undefined|warning" "build/$label/pyd.log" | head -60
     exit 1
   fi
-  cp "$rel/retrotls.pyd" "build/$label/out/"
+  cp "$rel/$pyd" "build/$label/out/"
   grep -iE "warning" "build/$label/pyd.log" | grep -v "^make" | head -20 || true
-  echo "$label: retrotls.pyd $(wc -c <"build/$label/out/retrotls.pyd") bytes"
+  echo "$label: $pyd $(wc -c <"build/$label/out/$pyd") bytes"
 }
 
 build_pyd() {
   build_pyd_with fp1 "$TC/s60_31/" "$TC/gnupoc-bin:$TC/csl-gcc/bin"
   build_pyd_with fp2 "$SDK/s60_32/" "$SDK/gnupoc-bin:$SDK/csl-gcc/bin"
+  # PyS60 2.0 (Python 2.5) build: kf_retrotls.pyd, needs the 2.0 SDK plug-in
+  if [ -f "$TC/s60_32/epoc32/release/armv5/lib/python25.dso" ]; then
+    build_pyd_with py25 "$TC/s60_32/" "$TC/gnupoc-bin:$TC/csl-gcc/bin" retrotls_py25 kf_retrotls.pyd
+  else
+    echo "py25: no PyS60 2.0 plug-in in $TC/s60_32, kf_retrotls.pyd not built"
+  fi
 }
 
 # --------------------------------------------------------------- test SIS
@@ -195,13 +208,19 @@ build_sis() {
   python3 tools/check_sis_platform.py dist/RetroTLS-test.sis
   cp build/fp1/out/retrotls.pyd dist/retrotls.pyd
   cp build/fp2/out/retrotls.pyd dist/retrotls_fp2build.pyd
-  (cd dist && sha256sum RetroTLS-test.sis retrotls.pyd retrotls_fp2build.pyd > SHA256SUMS.txt)
+  extra=""
+  if [ -f build/py25/out/kf_retrotls.pyd ]; then
+    cp build/py25/out/kf_retrotls.pyd dist/kf_retrotls.pyd
+    extra=kf_retrotls.pyd
+  fi
+  (cd dist && sha256sum RetroTLS-test.sis retrotls.pyd retrotls_fp2build.pyd $extra > SHA256SUMS.txt)
   ls -l dist
 }
 
 need_bearssl() {
   [ -f build/pc/libbearssl.a ] && [ -f "$SDK/s60_32/epoc32/release/armv5/urel/bearssl.lib" ] &&
-    [ -f "$TC/s60_31/epoc32/release/armv5/urel/bearssl.lib" ] || build_bearssl
+    [ -f "$TC/s60_31/epoc32/release/armv5/urel/bearssl.lib" ] &&
+    [ -f "$TC/s60_32/epoc32/release/armv5/urel/bearssl.lib" ] || build_bearssl
 }
 
 what=${1:-all}

@@ -1,9 +1,15 @@
 // retrotls.pyd: HTTPS (TLS 1.2) downloads for Python for S60 1.4.5 on
 // S60 3rd Edition (FP1 N82, FP2 N79), built on the RetroTLS core (BearSSL).
+// The same source builds kf_retrotls.pyd for Python for S60 2.0
+// (retrotls_py25.mmp, Nokia 808).
 //
 // Python API (all calls return at once; the work runs in one native worker
 // thread that never touches Python):
 //   h = retrotls.start(url, path[, iap])   queue a download of url to path
+//   h = retrotls.request(url, path, headers, body[, iap[, flags]])   (0.2.0)
+//       headers: extra lines "Name: value" joined by "\r\n" ("" = none);
+//       body: POST body ("" = GET); flags: APPEND = add to the end of an
+//       existing file (on failure it is cut back to its old size)
 //   retrotls.status(h) -> (state, bytes, total, err)
 //   retrotls.info(h)   -> (err, detail, http_status, redirects, message, host)
 //   retrotls.cancel(h); retrotls.close(h)  (close frees a finished handle)
@@ -49,6 +55,9 @@ const TInt KWorkerStack = 0x10000;    // 64 KB: BearSSL RSA-4096/ECDSA checks ne
 const TInt KWorkerHeapMin = 0x10000;
 const TInt KWorkerHeapMax = 0x200000;
 const TInt KFileBuf = 16384;
+const TInt F_APPEND = 1;
+const TInt KMaxBody = 0x40000;        // 256 KB request body
+const TInt KMaxHeaders = 8192;
 
 struct TJob {
     volatile TInt iState;
@@ -58,6 +67,10 @@ struct TJob {
     TInt iHandle;
     TInt iErr, iDetail, iHttp, iRedirects;
     TInt iIap;
+    TInt iFlags;             // F_APPEND
+    char* iHeaders;          // NULL or extra header lines (Python thread's heap)
+    TUint8* iBody;           // NULL or the POST body
+    TInt iBodyLen;
     char iUrl[RTLS_URL_MAX];
     char iPath[KMaxFileName + 1];
     char iMsg[200];
@@ -181,6 +194,7 @@ public:
     TUint32 iTimings[16];
     TInt iTimingN;
     TInt iLastProgress;
+    TInt iAppendBase;       // size of the file before an APPEND job
 
     TInt Wait(TRequestStatus& aStat, TInt aSecs, TInt aWhich);
     void CancelOp(TInt aWhich);
@@ -343,25 +357,37 @@ static CWorker* W(void* aCtx) { return (CWorker*)aCtx; }
 static int cb_connect(void* ctx, const char* host, int port, int* oserr)
 {
     CWorker* w = W(ctx);
+    const TInt KMaxAddrs = 8;
+    const TInt KPerAddrSecs = 8;   // short per-address timeout; next address on failure
     for (TInt attempt = 0; attempt < 2; attempt++) {
         TInt err = w->StartNet();
         if (err == KErrCancel) return RTLS_E_CANCEL;
         if (err != KErrNone) { *oserr = err; return RTLS_E_NET; }
 
-        TInetAddr addr;
+        TInetAddr addrs[KMaxAddrs];
+        TInt n = 0;
         TBuf<RTLS_HOST_MAX> h;
         h.Copy(TPtrC8((const TUint8*)host).Left(RTLS_HOST_MAX - 1));
-        if (addr.Input(h) != KErrNone) {
+        if (addrs[0].Input(h) == KErrNone) {
+            n = 1;
+        } else {
             err = w->iRes.Open(w->iSs, KAfInet, KProtocolInetUdp, w->iConn);
             if (err == KErrNone) {
                 TNameEntry ne;
                 TRequestStatus st;
                 w->iRes.GetByName(h, ne, st);
                 err = w->Wait(st, KDnsSecs, W_RESOLVER);
-                if (err == KErrNone) addr = TInetAddr(ne().iAddr);
+                while (err == KErrNone && n < KMaxAddrs) {
+                    TInetAddr a(ne().iAddr);
+                    if (a.Family() == KAfInet) addrs[n++] = a;
+                    w->iRes.Next(ne, st);
+                    if (w->Wait(st, 5, W_RESOLVER) != KErrNone) break;
+                }
+                if (n > 0) err = KErrNone;
                 w->iRes.Close();
             }
             if (err == KErrCancel) return RTLS_E_CANCEL;
+            if (err == KErrNone && n == 0) err = KErrNotFound;
             if (err != KErrNone) {
                 LogNum(&w->iFs, "DNS lookup failed", err, attempt);
                 // a connection reused from an earlier job may have gone down
@@ -370,34 +396,35 @@ static int cb_connect(void* ctx, const char* host, int port, int* oserr)
                 return err == KErrTimedOut ? RTLS_E_TIMEOUT : RTLS_E_DNS;
             }
         }
-        addr.SetPort(port);
-        {
-            TBuf<40> a;
-            addr.Output(a);
-            TBuf8<80> s;
-            s.Copy(a);
-            s.Insert(0, _L8("connecting to "));
-            s.Append(TChar(0));
-            Log(&w->iFs, (const char*)s.Ptr());
+        TInt lastErr = KErrNone;
+        for (TInt i = 0; i < n; i++) {
+            TInetAddr addr = addrs[i];
+            addr.SetPort(port);
+            {
+                TBuf<40> a;
+                addr.Output(a);
+                TBuf8<80> s;
+                s.Copy(a);
+                s.Insert(0, _L8("connecting to "));
+                s.Append(TChar(0));
+                Log(&w->iFs, (const char*)s.Ptr());
+            }
+            err = w->iSock.Open(w->iSs, KAfInet, KSockStream, KProtocolInetTcp, w->iConn);
+            if (err != KErrNone) { lastErr = err; break; }
+            w->iSockOpen = ETrue;
+            TRequestStatus st;
+            w->iSock.Connect(addr, st);
+            err = w->Wait(st, n > 1 ? KPerAddrSecs : KConnectSecs, W_SOCKET);
+            if (err == KErrNone) return 0;
+            w->iSock.Close();
+            w->iSockOpen = EFalse;
+            if (err == KErrCancel) return RTLS_E_CANCEL;
+            LogNum(&w->iFs, "TCP connect failed, trying next address", err, i);
+            lastErr = err;
         }
-        err = w->iSock.Open(w->iSs, KAfInet, KSockStream, KProtocolInetTcp, w->iConn);
-        if (err != KErrNone) {
-            if (!w->iFreshConn && attempt == 0) { w->StopNet(); continue; }
-            *oserr = err;
-            return RTLS_E_CONNECT;
-        }
-        w->iSockOpen = ETrue;
-        TRequestStatus st;
-        w->iSock.Connect(addr, st);
-        err = w->Wait(st, KConnectSecs, W_SOCKET);
-        if (err == KErrNone) return 0;
-        w->iSock.Close();
-        w->iSockOpen = EFalse;
-        if (err == KErrCancel) return RTLS_E_CANCEL;
-        LogNum(&w->iFs, "TCP connect failed", err, attempt);
-        if (!w->iFreshConn && attempt == 0 && err != KErrTimedOut) { w->StopNet(); continue; }
-        *oserr = err;
-        return err == KErrTimedOut ? RTLS_E_TIMEOUT : RTLS_E_CONNECT;
+        if (!w->iFreshConn && attempt == 0 && lastErr != KErrTimedOut) { w->StopNet(); continue; }
+        *oserr = lastErr;
+        return lastErr == KErrTimedOut ? RTLS_E_TIMEOUT : RTLS_E_CONNECT;
     }
     return RTLS_E_CONNECT;
 }
@@ -464,7 +491,19 @@ static int cb_sink(void* ctx, const unsigned char* data, size_t len)
         TFileName fn;
         fn.Copy(TPtrC8((const TUint8*)w->iJob->iPath));
         w->iFs.MkDirAll(fn);   // KErrAlreadyExists is fine
-        TInt err = w->iFile.Replace(w->iFs, fn, EFileWrite | EFileShareExclusive);
+        TInt err = KErrNotFound;
+        w->iAppendBase = 0;
+        if (w->iJob->iFlags & F_APPEND) {
+            err = w->iFile.Open(w->iFs, fn, EFileWrite | EFileShareExclusive);
+            if (err == KErrNone) {
+                TInt pos = 0;
+                err = w->iFile.Seek(ESeekEnd, pos);
+                w->iAppendBase = pos;
+                if (err != KErrNone) w->iFile.Close();
+            }
+        }
+        if (err == KErrNotFound)
+            err = w->iFile.Replace(w->iFs, fn, EFileWrite | EFileShareExclusive);
         if (err != KErrNone) {
             LogNum(&w->iFs, "cannot create the output file", err);
             return err;
@@ -546,7 +585,13 @@ void CWorker::RunJob(TJob* aJob)
     } else {
         TTime t0, t1;
         t0.UniversalTime();
-        code = rtls_get(iCtx, aJob->iUrl, &io, days, secs, res);
+        rtls_req req;
+        Mem::FillZ(&req, sizeof req);
+        req.headers = aJob->iHeaders;
+        req.body = aJob->iBody;
+        req.body_len = (size_t)aJob->iBodyLen;
+        req.method = aJob->iBody ? "POST" : "GET";
+        code = rtls_request(iCtx, aJob->iUrl, &req, &io, days, secs, res);
         t1.UniversalTime();
         TInt ms = (TInt)(t1.MicroSecondsFrom(t0).Int64() / 1000);
         LogNum(&iFs, "job finished: code, ms", code, ms);
@@ -562,6 +607,10 @@ void CWorker::RunJob(TJob* aJob)
         if (ferr == KErrNone && iFileOpen) ferr = iFile.Flush();
     }
     if (iFileOpen) {
+        if (code != RTLS_OK && (aJob->iFlags & F_APPEND)) {
+            iFlen = 0;
+            iFile.SetSize(iAppendBase);   // drop the partial part
+        }
         iFile.Close();
         iFileOpen = EFalse;
     }
@@ -569,7 +618,7 @@ void CWorker::RunJob(TJob* aJob)
         code = RTLS_E_WRITE;
         if (res) { res->code = code; res->detail = ferr; }
     }
-    if (code != RTLS_OK) {
+    if (code != RTLS_OK && !(aJob->iFlags & F_APPEND)) {
         TFileName fn;
         fn.Copy(TPtrC8((const TUint8*)aJob->iPath));
         iFs.Delete(fn);   // no partial files
@@ -717,18 +766,23 @@ static TJob* FindJob(TInt aHandle)
     return NULL;
 }
 
+// Python thread only (the buffers come from its heap)
+static void FreeJob(TJob* aJob)
+{
+    if (!aJob) return;
+    User::Free(aJob->iHeaders);
+    User::Free(aJob->iBody);
+    User::Free(aJob);
+}
+
 static PyObject* SymErr(TInt aErr)
 {
     return SPyErr_SetFromSymbianOSErr(aErr);
 }
 
-static PyObject* rt_start(PyObject*, PyObject* args)
+static PyObject* QueueJob(char* url, char* path, int iap, char* hdrs, int hlen,
+    char* body, int blen, int flags)
 {
-    char* url;
-    char* path;
-    int iap = 0;
-    if (!PyArg_ParseTuple(args, "ss|i", &url, &path, &iap))
-        return NULL;
     if ((TInt)User::StringLength((const TUint8*)url) >= RTLS_URL_MAX) {
         PyErr_SetString(PyExc_ValueError, "URL too long");
         return NULL;
@@ -739,12 +793,29 @@ static PyObject* rt_start(PyObject*, PyObject* args)
     }
     TInt err = EnsureInit();
     if (err != KErrNone) return SymErr(err);
+    if (hlen > KMaxHeaders || blen > KMaxBody) {
+        PyErr_SetString(PyExc_ValueError, "headers or body too long");
+        return NULL;
+    }
     TJob* j = (TJob*)User::Alloc(sizeof(TJob));
     if (!j) return PyErr_NoMemory();
     Mem::FillZ(j, sizeof *j);
+    if (hlen > 0) {
+        j->iHeaders = (char*)User::Alloc(hlen + 1);
+        if (!j->iHeaders) { FreeJob(j); return PyErr_NoMemory(); }
+        Mem::Copy(j->iHeaders, hdrs, hlen);
+        j->iHeaders[hlen] = 0;
+    }
+    if (blen > 0) {
+        j->iBody = (TUint8*)User::Alloc(blen);
+        if (!j->iBody) { FreeJob(j); return PyErr_NoMemory(); }
+        Mem::Copy(j->iBody, body, blen);
+        j->iBodyLen = blen;
+    }
     CopyZ(j->iUrl, sizeof j->iUrl, url);
     CopyZ(j->iPath, sizeof j->iPath, path);
     j->iIap = iap;
+    j->iFlags = flags;
     j->iTotal = -1;
     j->iState = ST_QUEUED;
     g_lock.Wait();
@@ -758,11 +829,11 @@ static PyObject* rt_start(PyObject*, PyObject* args)
             if (o->iState >= ST_DONE && (slot < 0 || o->iHandle < g_jobs[slot]->iHandle))
                 slot = i;
         }
-        if (slot >= 0) User::Free(g_jobs[slot]);
+        if (slot >= 0) FreeJob(g_jobs[slot]);
     }
     if (slot < 0) {
         g_lock.Signal();
-        User::Free(j);
+        FreeJob(j);
         PyErr_SetString(PyExc_RuntimeError, "too many downloads at once");
         return NULL;
     }
@@ -774,11 +845,38 @@ static PyObject* rt_start(PyObject*, PyObject* args)
         g_lock.Wait();
         g_jobs[slot] = NULL;
         g_lock.Signal();
-        User::Free(j);
+        FreeJob(j);
         return SymErr(err);
     }
     g_sem.Signal();
     return Py_BuildValue("i", j->iHandle);
+}
+
+static PyObject* rt_start(PyObject*, PyObject* args)
+{
+    char* url;
+    char* path;
+    int iap = 0;
+    if (!PyArg_ParseTuple(args, "ss|i", &url, &path, &iap))
+        return NULL;
+    return QueueJob(url, path, iap, NULL, 0, NULL, 0, 0);
+}
+
+// request(url, path, headers, body[, iap[, flags]])
+static PyObject* rt_request(PyObject*, PyObject* args)
+{
+    char* url;
+    char* path;
+    char* hdrs;
+    int hlen;
+    char* body;
+    int blen;
+    int iap = 0;
+    int flags = 0;
+    if (!PyArg_ParseTuple(args, "sss#s#|ii", &url, &path, &hdrs, &hlen, &body, &blen,
+                          &iap, &flags))
+        return NULL;
+    return QueueJob(url, path, iap, hdrs, hlen, blen > 0 ? body : NULL, blen, flags);
 }
 
 static TJob* ArgJob(PyObject* args)
@@ -834,7 +932,7 @@ static PyObject* rt_close(PyObject*, PyObject* args)
     for (TInt i = 0; i < KMaxJobs; i++)
         if (g_jobs[i] == j) g_jobs[i] = NULL;
     g_lock.Signal();
-    User::Free(j);
+    FreeJob(j);
     return Py_BuildValue("i", 1);
 }
 
@@ -918,6 +1016,7 @@ static PyObject* rt_shutdown(PyObject*, PyObject*)
 
 static const PyMethodDef retrotls_methods[] = {
     {"start", (PyCFunction)rt_start, METH_VARARGS, NULL},
+    {"request", (PyCFunction)rt_request, METH_VARARGS, NULL},
     {"status", (PyCFunction)rt_status, METH_VARARGS, NULL},
     {"info", (PyCFunction)rt_info, METH_VARARGS, NULL},
     {"cancel", (PyCFunction)rt_cancel, METH_VARARGS, NULL},
@@ -943,6 +1042,7 @@ DL_EXPORT(void) initretrotls(void)
     PyModule_AddIntConstant(m, "DONE", ST_DONE);
     PyModule_AddIntConstant(m, "FAILED", ST_FAILED);
     PyModule_AddIntConstant(m, "CANCELLED", ST_CANCELLED);
+    PyModule_AddIntConstant(m, "APPEND", F_APPEND);
     PyModule_AddIntConstant(m, "E_URL", RTLS_E_URL);
     PyModule_AddIntConstant(m, "E_DNS", RTLS_E_DNS);
     PyModule_AddIntConstant(m, "E_CONNECT", RTLS_E_CONNECT);

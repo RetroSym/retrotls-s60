@@ -124,7 +124,11 @@ int main(int argc, char **argv)
 	rtls_io io = { 0 };
 	rtls_result res;
 	rtls_ctx *c;
-	const char *date = NULL, *chost = NULL;
+	const char *date = NULL, *chost = NULL, *method = NULL, *dfile = NULL;
+	char hdrs[4096] = "";
+	unsigned char *body = NULL;
+	long blen = 0;
+	rtls_req req;
 	unsigned long days, secs;
 	int i = 1;
 	struct timespec now;
@@ -132,11 +136,18 @@ int main(int argc, char **argv)
 		if (!argv[i][1] || i + 1 >= argc) break;
 		if (argv[i][1] == 't') date = argv[i + 1];
 		else if (argv[i][1] == 'c') chost = argv[i + 1];
+		else if (argv[i][1] == 'X') method = argv[i + 1];
+		else if (argv[i][1] == 'D') dfile = argv[i + 1];
+		else if (argv[i][1] == 'H') {
+			if (hdrs[0]) strncat(hdrs, "\r\n", sizeof hdrs - strlen(hdrs) - 1);
+			strncat(hdrs, argv[i + 1], sizeof hdrs - strlen(hdrs) - 1);
+		}
 		else break;
 		i += 2;
 	}
 	if (argc - i != 2) {
-		fprintf(stderr, "usage: rtls_get [-t YYYY-MM-DD] [-c CONNECT_HOST] URL OUT\n");
+		fprintf(stderr, "usage: rtls_get [-t YYYY-MM-DD] [-c CONNECT_HOST] [-X METHOD] "
+			"[-H 'Name: value']... [-D BODYFILE] URL OUT\n");
 		return 2;
 	}
 	clock_gettime(CLOCK_MONOTONIC, &g.t0);
@@ -154,6 +165,21 @@ int main(int argc, char **argv)
 		days = (unsigned long)(now.tv_sec / 86400) + 719528UL;
 		secs = (unsigned long)(now.tv_sec % 86400);
 	}
+	if (dfile) {
+		FILE *f = fopen(dfile, "rb");
+		if (!f) { perror(dfile); return 1; }
+		fseek(f, 0, SEEK_END);
+		blen = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		body = malloc(blen + 1);
+		if (!body || fread(body, 1, blen, f) != (size_t)blen) return 1;
+		fclose(f);
+		if (!method) method = "POST";
+	}
+	req.method = method;
+	req.headers = hdrs[0] ? hdrs : NULL;
+	req.body = body;
+	req.body_len = (size_t)blen;
 	g.out = fopen(argv[i + 1], "wb");
 	if (!g.out) { perror(argv[i + 1]); return 1; }
 	io.ctx = &g;
@@ -169,7 +195,11 @@ int main(int argc, char **argv)
 	fprintf(stderr, "[%6.3f] RetroTLS %s, %u trust anchors, built %s, ctx %u bytes\n",
 		elapsed(&g), RTLS_VERSION, (unsigned)rtls_tas_num, rtls_build_date,
 		(unsigned)rtls_ctx_size());
-	rtls_get(c, argv[i], &io, days, secs, &res);
+	if (method || hdrs[0] || body)
+		rtls_request(c, argv[i], &req, &io, days, secs, &res);
+	else
+		rtls_get(c, argv[i], &io, days, secs, &res);
+	free(body);
 	fclose(g.out);
 	if (res.code != RTLS_OK) remove(argv[i + 1]);
 	printf("code=%d detail=%d http=%d redirects=%d bytes=%ld total=%ld cipher=0x%04x time=%.2fs\n%s\n",
