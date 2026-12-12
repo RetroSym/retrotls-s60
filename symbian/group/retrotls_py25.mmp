@@ -8,7 +8,7 @@
 TARGET          kf_retrotls.pyd
 TARGETTYPE      dll
 UID             0x1000008d 0xE7A3D502
-CAPABILITY      LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment Location
+CAPABILITY      LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment Location SwEvent
 VENDORID        0
 EPOCALLOWDLLDATA
 

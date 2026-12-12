@@ -54,6 +54,26 @@ if $B -H "User-Agent: RetroYTM-test" https://i.ytimg.com/vi/dQw4w9WgXcQ/default.
   ok "i.ytimg.com JPEG: $(wc -c <"$O/thumb.jpg") bytes"
 else bad "i.ytimg.com: $(tail -1 "$O/thumb.log")"; fi
 
+# 8. (0.4.0) keep-alive: 3 sequential GETs to one host = 1 TCP connect
+CU=https://manojanasuri16.github.io/RetroArchive/catalog.txt
+r=$($B $CU "$O/k1" $CU "$O/k2" $CU "$O/k3" 2>"$O/k.log" | grep '^code=' | tail -1)
+if echo "$r" | grep -q "^code=0 .*connects=1$" && [ "$(grep -c 'reused connection to' "$O/k.log")" = 2 ] &&
+   cmp -s "$O/k1" "$O/catalog.txt" && cmp -s "$O/k3" "$O/catalog.txt"; then ok "keep-alive: 3 GETs, 1 connect, 2 reused"
+else bad "keep-alive: $r"; fi
+
+# 9. (0.4.0) server closes the idle connection (-K: socket shut down) -> one transparent retry
+r=$($B -K $CU "$O/s1" $CU "$O/s2" 2>"$O/s.log" | grep '^code=' | tail -1)
+if echo "$r" | grep -q "^code=0 .*connects=2$" && grep -q "reused connection is stale" "$O/s.log" &&
+   cmp -s "$O/s2" "$O/catalog.txt"; then ok "stale reused connection: reconnected once, body ok"
+else bad "stale retry: $r"; fi
+grep -q "session resumed" "$O/s.log" && ok "TLS session resumed on the forced reconnect" || bad "no session resumption on reconnect"
+
+# 10. (0.4.0) another host -> a new connection (and the old one is dropped)
+r=$($B $CU "$O/h1" https://github.com/manojanasuri16 "$O/h2" 2>"$O/h.log" | grep '^code=' | tail -1)
+if echo "$r" | grep -q "^code=0 .*connects=2$" && grep -q "dropping idle connection to manojanasuri16" "$O/h.log"; then
+  ok "different host: new connection"
+else bad "different host: $r"; fi
+
 # must fail: expect "code=-4 detail=N"
 must_fail() {   # $1 detail, $2 label, rest = rtls_get args
   d=$1; l=$2; shift 2

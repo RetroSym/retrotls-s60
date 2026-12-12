@@ -8,6 +8,21 @@ native Python module, `retrotls.pyd`. With it, PyS60 apps such as RetroStore
 can download straight from GitHub (`github.com`, `github.io`,
 `release-assets.githubusercontent.com`) without a plain-HTTP relay.
 
+## 0.4.0 (2026-12-12): keep-alive and TLS session resumption
+
+The worker keeps one idle TLS connection (HTTP/1.1 keep-alive) to the last
+host:port and reuses it for the next request, so repeated requests skip the
+TCP and TLS handshakes. Kept only after a response that was read completely
+(content-length or last chunk); dropped on `Connection: close`, HTTP/1.0, any
+error, redirect, cancel, `shutdown()`, another host or IAP, or more than 25 s
+idle (checked when the next job starts). If a reused connection fails before
+any response byte, the request is retried once on a new connection (also
+POST). Up to 4 TLS sessions (per host, 30 min) are remembered, so a forced
+reconnect resumes the session. Python API unchanged. The log shows
+`reused connection to H` or `new connection to H` per request, and
+`session resumed`. PC tests 8-10 in `tests/run_pc.sh` cover reuse, the stale
+retry (`rtls_get -K`) and a host change. Untested on the phone.
+
 ## 0.2.0 (2026-12-11)
 
 - New call `request(url, path, headers, body[, iap[, flags]])`: extra request

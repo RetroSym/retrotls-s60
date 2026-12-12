@@ -1,5 +1,8 @@
 /* RetroTLS PC test harness: POSIX socket glue for the core + a CLI.
- *   rtls_get [-t YYYY-MM-DD] [-c CONNECT_HOST] URL OUT
+ *   rtls_get [-t YYYY-MM-DD] [-c CONNECT_HOST] [-K] [-S SECS] URL OUT [URL OUT]...
+ * More than one URL OUT pair: sequential requests on the same ctx (keep-alive
+ * test). -K shuts the socket down after each request (simulates the server
+ * closing the idle connection); -S sleeps SECS between requests.
  * -t  pretend the clock is at that date (UTC midnight)
  * -c  open the TCP connection to CONNECT_HOST instead (SNI and the
  *     certificate name check still use the URL's host)
@@ -23,6 +26,7 @@ typedef struct {
 	FILE *out;
 	struct timespec t0;
 	long last_report;
+	int connects;
 } pc_glue;
 
 static double elapsed(pc_glue *g)
@@ -56,6 +60,7 @@ static int pc_connect(void *ctx, const char *host, int port, int *oserr)
 	}
 	freeaddrinfo(ai);
 	if (g->fd < 0) return RTLS_E_CONNECT;
+	g->connects++;
 	fprintf(stderr, "[%6.3f] tcp connected to %s:%d\n", elapsed(g), host, port);
 	return 0;
 }
@@ -120,7 +125,8 @@ static void pc_log(void *ctx, const char *line)
 
 int main(int argc, char **argv)
 {
-	pc_glue g = { -1, NULL, {0, 0}, 0 };
+	pc_glue g = { -1, NULL, {0, 0}, 0, 0 };
+	int killidle = 0, sleepsecs = 0, k;
 	rtls_io io = { 0 };
 	rtls_result res;
 	rtls_ctx *c;
@@ -138,6 +144,8 @@ int main(int argc, char **argv)
 		else if (argv[i][1] == 'c') chost = argv[i + 1];
 		else if (argv[i][1] == 'X') method = argv[i + 1];
 		else if (argv[i][1] == 'D') dfile = argv[i + 1];
+		else if (argv[i][1] == 'S') sleepsecs = atoi(argv[i + 1]);
+		else if (argv[i][1] == 'K') { killidle = 1; i--; }
 		else if (argv[i][1] == 'H') {
 			if (hdrs[0]) strncat(hdrs, "\r\n", sizeof hdrs - strlen(hdrs) - 1);
 			strncat(hdrs, argv[i + 1], sizeof hdrs - strlen(hdrs) - 1);
@@ -145,9 +153,9 @@ int main(int argc, char **argv)
 		else break;
 		i += 2;
 	}
-	if (argc - i != 2) {
+	if (argc - i < 2 || (argc - i) % 2) {
 		fprintf(stderr, "usage: rtls_get [-t YYYY-MM-DD] [-c CONNECT_HOST] [-X METHOD] "
-			"[-H 'Name: value']... [-D BODYFILE] URL OUT\n");
+			"[-H 'Name: value']... [-D BODYFILE] [-K] [-S SECS] URL OUT [URL OUT]...\n");
 		return 2;
 	}
 	clock_gettime(CLOCK_MONOTONIC, &g.t0);
@@ -180,8 +188,6 @@ int main(int argc, char **argv)
 	req.headers = hdrs[0] ? hdrs : NULL;
 	req.body = body;
 	req.body_len = (size_t)blen;
-	g.out = fopen(argv[i + 1], "wb");
-	if (!g.out) { perror(argv[i + 1]); return 1; }
 	io.ctx = &g;
 	io.connect = pc_connect;
 	io.send = pc_send;
@@ -195,16 +201,24 @@ int main(int argc, char **argv)
 	fprintf(stderr, "[%6.3f] RetroTLS %s, %u trust anchors, built %s, ctx %u bytes\n",
 		elapsed(&g), RTLS_VERSION, (unsigned)rtls_tas_num, rtls_build_date,
 		(unsigned)rtls_ctx_size());
-	if (method || hdrs[0] || body)
-		rtls_request(c, argv[i], &req, &io, days, secs, &res);
-	else
-		rtls_get(c, argv[i], &io, days, secs, &res);
+	for (k = i; k < argc; k += 2) {
+		g.out = fopen(argv[k + 1], "wb");
+		if (!g.out) { perror(argv[k + 1]); return 1; }
+		if (k > i && sleepsecs) sleep(sleepsecs);
+		if (method || hdrs[0] || body)
+			rtls_request(c, argv[k], &req, &io, days, secs, &res);
+		else
+			rtls_get(c, argv[k], &io, days, secs, &res);
+		fclose(g.out);
+		if (res.code != RTLS_OK) remove(argv[k + 1]);
+		printf("code=%d detail=%d http=%d redirects=%d bytes=%ld total=%ld cipher=0x%04x time=%.2fs connects=%d\n%s\n",
+			res.code, res.detail, res.http_status, res.redirects, res.bytes, res.total,
+			res.cipher, elapsed(&g), g.connects, res.message);
+		if (res.code != RTLS_OK) break;
+		if (killidle && g.fd >= 0) shutdown(g.fd, SHUT_RDWR);
+	}
 	free(body);
-	fclose(g.out);
-	if (res.code != RTLS_OK) remove(argv[i + 1]);
-	printf("code=%d detail=%d http=%d redirects=%d bytes=%ld total=%ld cipher=0x%04x time=%.2fs\n%s\n",
-		res.code, res.detail, res.http_status, res.redirects, res.bytes, res.total,
-		res.cipher, elapsed(&g), res.message);
+	rtls_drop(c, &io);
 	free(c);
 	return res.code == RTLS_OK ? 0 : 1;
 }

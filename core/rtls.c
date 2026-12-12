@@ -24,7 +24,23 @@ struct rtls_ctx_s {
 	unsigned char rbuf[4096];
 	size_t rpos, rlen;
 	unsigned char iobuf[BR_SSL_BUFSIZE_MONO];
+	/* keep-alive (0.4.0): one idle connection, kept after a fully read response */
+	int keep;                    /* connection idle and reusable */
+	int can_keep;                /* the current response allows keeping it */
+	char keep_host[RTLS_HOST_MAX];
+	int keep_port;
+	unsigned long keep_days, keep_secs;
+	/* resumption cache: small, keyed by a hash of host:port */
+	struct {
+		unsigned long key;
+		unsigned long days, secs;
+		br_ssl_session_parameters sp;
+	} sess[RTLS_SESS_N];
+	int sess_next;
 };
+
+#define RTLS_KEEP_IDLE_SECS 25
+#define RTLS_SESS_MAX_AGE   (30 * 60)
 
 size_t rtls_ctx_size(void) { return sizeof(rtls_ctx); }
 
@@ -57,6 +73,12 @@ static int prefix_ci(const char *s, const char *p)
 {
 	while (*p) { if (lc((unsigned char)*s) != lc((unsigned char)*p)) return 0; s++; p++; }
 	return 1;
+}
+
+static int same_str(const char *a, const char *b)
+{
+	while (*a && *a == *b) { a++; b++; }
+	return *a == *b;
 }
 
 static void scopy(char *d, const char *s, size_t cap)
@@ -276,6 +298,30 @@ static void close_conn(rtls_ctx *c)
 		c->io->close(c->io->ctx);
 		c->connected = 0;
 	}
+	c->keep = 0;
+}
+
+void rtls_drop(rtls_ctx *c, const rtls_io *io)
+{
+	if (c->connected && io) io->close(io->ctx);
+	c->connected = 0;
+	c->keep = 0;
+}
+
+int rtls_idle(const rtls_ctx *c) { return c->keep; }
+
+static unsigned long hash_key(const char *host, int port)
+{
+	unsigned long h = 5381;
+	while (*host) h = h * 33 + (unsigned char)*host++;
+	return h * 33 + (unsigned long)port;
+}
+
+/* seconds from (d0,s0) to (d1,s1), capped (a day or more = 100000) */
+static long secs_between(unsigned long d0, unsigned long s0, unsigned long d1, unsigned long s1)
+{
+	if (d1 < d0 || d1 - d0 > 1) return 100000L;
+	return (long)((d1 - d0) * 86400UL + s1) - (long)s0;
 }
 
 /* ------------------------------------------------------------ results */
@@ -334,7 +380,16 @@ static int finish(rtls_ctx *c, rtls_result *res, int code, int detail)
 		sb_s(&l, res->message);
 		logf_(c);
 	}
-	close_conn(c);
+	if (code == RTLS_OK && c->can_keep && c->connected && c->rpos == c->rlen) {
+		c->keep = 1;
+		scopy(c->keep_host, c->host, sizeof c->keep_host);
+		c->keep_port = c->port;
+		c->keep_days = c->days;
+		c->keep_secs = c->secs;
+	} else {
+		close_conn(c);
+	}
+	c->can_keep = 0;
 	return code;
 }
 
@@ -617,6 +672,23 @@ static int has_header(const char *hdrs, const char *name)
 	return 0;
 }
 
+/* a reused connection failed before any answer byte: not a cancel/timeout,
+ * so assume the server closed it while idle */
+static int stale_err(rtls_ctx *c)
+{
+	return c->io_err != RTLS_IO_CANCEL && c->io_err != RTLS_IO_TIMEOUT;
+}
+
+static void retry_stale(rtls_ctx *c, const char *why)
+{
+	LOG_BEGIN(c, l);
+	sb_s(&l, "reused connection is stale (");
+	sb_s(&l, why);
+	sb_s(&l, "), reconnecting");
+	logf_(c);
+	close_conn(c);
+}
+
 int rtls_get(rtls_ctx *c, const char *url, const rtls_io *io,
 	unsigned long now_days, unsigned long now_secs, rtls_result *res)
 {
@@ -642,7 +714,7 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 	res->total = -1;
 	c->io = io;
 	c->host[0] = 0;
-	c->connected = 0;
+	c->can_keep = 0;
 	c->days = now_days;
 	c->secs = now_secs;
 	if (now_days < rtls_build_days) {
@@ -664,8 +736,10 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 		return finish(c, res, RTLS_E_URL, 0);
 	}
 	for (hop = 0;; hop++) {
-		int r, oserr = 0, status, chunked = 0, have_loc = 0;
+		int r, oserr = 0, status, chunked = 0, have_loc = 0, reuse = 0, conn_close = 0;
+		int http11 = 1, wrote_conn = 0, resumed = 0;
 		long clen = -1;
+		unsigned long skey;
 		const char *target = io->connect_host ? io->connect_host : c->host;
 		{
 			LOG_BEGIN(c, l);
@@ -681,20 +755,59 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 			}
 			logf_(c);
 		}
-		if (cancelled(c, RTLS_PH_CONNECT, 0, -1)) return finish(c, res, RTLS_E_CANCEL, 0);
-		r = io->connect(io->ctx, target, c->port, &oserr);
-		if (r != 0) return finish(c, res, r, oserr);
-		c->connected = 1;
+		skey = hash_key(c->host, c->port);
+	again:
+		/* reuse the idle connection when it is for this host and fresh */
+		reuse = 0;
+		if (c->keep && c->connected && same_str(c->keep_host, c->host) && c->keep_port == c->port &&
+		    secs_between(c->keep_days, c->keep_secs, c->days, c->secs) <= RTLS_KEEP_IDLE_SECS &&
+		    c->rpos == c->rlen)
+			reuse = 1;
+		if (!reuse && c->connected) {
+			LOG_BEGIN(c, l);
+			sb_s(&l, "dropping idle connection to ");
+			sb_s(&l, c->keep_host);
+			logf_(c);
+			close_conn(c);
+		}
+		c->keep = 0;
+		c->can_keep = 0;
 		c->io_err = c->io_os = c->eof = 0;
-		c->rpos = c->rlen = 0;
-
-		client_setup(c);
-		inject_entropy(c);
-		br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof c->iobuf, 0);
-		if (!br_ssl_client_reset(&c->sc, c->host, 0))
-			return finish(c, res, RTLS_E_TLS, br_ssl_engine_last_error(&c->sc.eng));
-		br_sslio_init(&c->ioc, &c->sc.eng, low_read, c, low_write, c);
-		if (cancelled(c, RTLS_PH_TLS, 0, -1)) return finish(c, res, RTLS_E_CANCEL, 0);
+		if (cancelled(c, RTLS_PH_CONNECT, 0, -1)) return finish(c, res, RTLS_E_CANCEL, 0);
+		if (reuse) {
+			LOG_BEGIN(c, l);
+			sb_s(&l, "reused connection to ");
+			sb_s(&l, c->host);
+			logf_(c);
+			c->rpos = c->rlen = 0;
+		} else {
+			int i, have_sess = 0;
+			r = io->connect(io->ctx, target, c->port, &oserr);
+			if (r != 0) return finish(c, res, r, oserr);
+			c->connected = 1;
+			c->rpos = c->rlen = 0;
+			{
+				LOG_BEGIN(c, l);
+				sb_s(&l, "new connection to ");
+				sb_s(&l, c->host);
+				logf_(c);
+			}
+			client_setup(c);
+			inject_entropy(c);
+			br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof c->iobuf, 0);
+			for (i = 0; i < RTLS_SESS_N; i++) {
+				if (c->sess[i].key == skey && c->sess[i].sp.session_id_len > 0 &&
+				    secs_between(c->sess[i].days, c->sess[i].secs, c->days, c->secs) <= RTLS_SESS_MAX_AGE) {
+					br_ssl_engine_set_session_parameters(&c->sc.eng, &c->sess[i].sp);
+					have_sess = 1;
+					break;
+				}
+			}
+			if (!br_ssl_client_reset(&c->sc, c->host, have_sess))
+				return finish(c, res, RTLS_E_TLS, br_ssl_engine_last_error(&c->sc.eng));
+			br_sslio_init(&c->ioc, &c->sc.eng, low_read, c, low_write, c);
+			if (cancelled(c, RTLS_PH_TLS, 0, -1)) return finish(c, res, RTLS_E_CANCEL, 0);
+		}
 
 		/* request; the flush runs the handshake */
 		{
@@ -718,23 +831,49 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 				bad = wr(c, xh) < 0 || wr(c, "\r\n") < 0;
 			if (!bad && (body || method[0] == 'P'))
 				bad = wr(c, "Content-Length: ") < 0 || wr(c, clen_s) < 0 || wr(c, "\r\n") < 0;
-			if (!bad)
-				bad = wr(c, "Accept-Encoding: identity\r\nConnection: close\r\n\r\n") < 0;
+			if (!bad && !has_header(xh, "connection")) {
+				bad = wr(c, "Accept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n") < 0;
+				wrote_conn = 1;
+			} else if (!bad) {
+				bad = wr(c, "Accept-Encoding: identity\r\n\r\n") < 0;
+			}
 			if (!bad && blen)
 				bad = br_sslio_write_all(&c->ioc, body, blen) < 0;
-			if (bad || br_sslio_flush(&c->ioc) < 0)
+			if (bad || br_sslio_flush(&c->ioc) < 0) {
+				if (reuse && stale_err(c)) { retry_stale(c, "send failed"); goto again; }
 				return tls_fail(c, res, 0);
+			}
 		}
 		{
 			br_ssl_session_parameters sp;
+			int i;
 			LOG_BEGIN(c, l);
 			br_ssl_engine_get_session_parameters(&c->sc.eng, &sp);
 			res->cipher = sp.cipher_suite;
+			if (!reuse) {
+				/* remember the session; the same id back = it was resumed */
+				for (i = 0; i < RTLS_SESS_N; i++)
+					if (c->sess[i].key == skey && c->sess[i].sp.session_id_len == sp.session_id_len &&
+					    sp.session_id_len > 0 &&
+					    !memcmp(c->sess[i].sp.session_id, sp.session_id, sp.session_id_len))
+						resumed = 1;
+				if (sp.session_id_len > 0) {
+					int slot = -1;
+					for (i = 0; i < RTLS_SESS_N; i++) if (c->sess[i].key == skey) slot = i;
+					if (slot < 0) { slot = c->sess_next; c->sess_next = (c->sess_next + 1) % RTLS_SESS_N; }
+					c->sess[slot].key = skey;
+					c->sess[slot].days = c->days;
+					c->sess[slot].secs = c->secs;
+					c->sess[slot].sp = sp;
+				}
+			}
 			sb_s(&l, "TLS 1.2 ok: ");
 			sb_s(&l, suite_name(sp.cipher_suite));
 			sb_s(&l, " (0x");
 			sb_hex(&l, sp.cipher_suite, 4);
-			sb_s(&l, "), request sent");
+			sb_s(&l, ")");
+			if (resumed) sb_s(&l, ", session resumed");
+			sb_s(&l, ", request sent");
 			logf_(c);
 		}
 		if (cancelled(c, RTLS_PH_WAIT, 0, -1)) return finish(c, res, RTLS_E_CANCEL, 0);
@@ -743,6 +882,7 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 		for (;;) {
 			const char *p;
 			int g = getline_(c);
+			if (g != 1 && reuse && c->rlen == 0 && stale_err(c)) { retry_stale(c, "closed by server"); goto again; }
 			if (g != 1) return g == 0 ? finish(c, res, RTLS_E_PROTO, 0) :
 				g == -2 ? finish(c, res, RTLS_E_PROTO, 0) : tls_fail(c, res, 0);
 			if (!prefix_ci(c->line, "HTTP/1.")) return finish(c, res, RTLS_E_PROTO, 0);
@@ -760,7 +900,8 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 				sb_s(&l, c->line);
 				logf_(c);
 			}
-			chunked = 0; clen = -1; have_loc = 0;
+			chunked = 0; clen = -1; have_loc = 0; conn_close = 0;
+			http11 = prefix_ci(c->line, "HTTP/1.1");
 			for (;;) {
 				const char *v;
 				g = getline_(c);
@@ -770,6 +911,8 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 					if (!parse_long(v, &clen, 10)) return finish(c, res, RTLS_E_PROTO, 0);
 				} else if ((v = hval(c->line, "transfer-encoding")) != 0) {
 					if (contains_ci(v, "chunked")) chunked = 1;
+				} else if ((v = hval(c->line, "connection")) != 0) {
+					if (contains_ci(v, "close")) conn_close = 1;
 				} else if ((v = hval(c->line, "location")) != 0) {
 					scopy(c->loc, v, sizeof c->loc);
 					have_loc = 1;
@@ -778,6 +921,8 @@ int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 			if (status >= 200) break;
 		}
 		if (chunked) clen = -1;
+		/* the connection can stay if the body has a known end */
+		c->can_keep = wrote_conn && http11 && !conn_close && (chunked || clen >= 0 || status == 204);
 
 		if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && have_loc) {
 			char *next = c->line;   /* free now; big enough for a URL */

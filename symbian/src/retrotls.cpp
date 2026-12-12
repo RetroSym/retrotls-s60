@@ -7,6 +7,7 @@
 // thread that never touches Python):
 //   h = retrotls.start(url, path[, iap])   queue a download of url to path
 //   h = retrotls.request(url, path, headers, body[, iap[, flags]])   (0.2.0)
+//   obj = retrotls.jloads(utf8_bytes)   native JSON reader               (0.3.0)
 //       headers: extra lines "Name: value" joined by "\r\n" ("" = none);
 //       body: POST body ("" = GET); flags: APPEND = add to the end of an
 //       existing file (on failure it is cut back to its old size)
@@ -20,6 +21,11 @@
 // without it RConnection::Start() uses the phone's default connection, so the
 // usual "Select access point" prompt appears when that is set to Always ask.
 // The connection stays up between downloads until shutdown().
+// 0.4.0: the worker also keeps ONE idle TLS connection (HTTP keep-alive) to the
+// last host and reuses it for the next job to that host (not after 25 s idle, a
+// Connection: close answer, an error, another host/IAP, cancel or shutdown());
+// TLS sessions are remembered per host to resume cheaply. The log says
+// "reused connection" or "new connection" for every request.
 //
 // MIT licence, see ../../LICENSE.
 
@@ -57,7 +63,7 @@ const TInt KWorkerHeapMax = 0x200000;
 const TInt KFileBuf = 16384;
 const TInt F_APPEND = 1;
 const TInt KMaxBody = 0x40000;        // 256 KB request body
-const TInt KMaxHeaders = 8192;
+const TInt KMaxHeaders = 32768;   // a signed request carries a ~3 KB cookie plus a field mask
 
 struct TJob {
     volatile TInt iState;
@@ -195,6 +201,7 @@ public:
     TInt iTimingN;
     TInt iLastProgress;
     TInt iAppendBase;       // size of the file before an APPEND job
+    rtls_io iIo;            // callbacks (also used by rtls_drop)
 
     TInt Wait(TRequestStatus& aStat, TInt aSecs, TInt aWhich);
     void CancelOp(TInt aWhich);
@@ -203,6 +210,8 @@ public:
     void AddTiming() { iTimings[iTimingN++ & 15] = User::FastCounter(); }
     void Entropy(unsigned char* aBuf, size_t aLen);
     void RunJob(TJob* aJob);
+    void SetupIo();
+    void DropConn();
     TInt Flush();
 };
 
@@ -545,23 +554,39 @@ static void cb_log(void* ctx, const char* line)
     Log(&W(ctx)->iFs, line);
 }
 
+void CWorker::SetupIo()
+{
+    Mem::FillZ(&iIo, sizeof iIo);
+    iIo.ctx = this;
+    iIo.connect = cb_connect;
+    iIo.send = cb_send;
+    iIo.recv = cb_recv;
+    iIo.close = cb_close;
+    iIo.entropy = cb_entropy;
+    iIo.sink = cb_sink;
+    iIo.progress = cb_progress;
+    iIo.log = cb_log;
+}
+
+// closes the kept-alive TLS connection (the socket), if any
+void CWorker::DropConn()
+{
+    if (iCtx && rtls_idle(iCtx)) {
+        Log(&iFs, "closing the kept-alive connection");
+        rtls_drop(iCtx, &iIo);
+    }
+}
+
 void CWorker::RunJob(TJob* aJob)
 {
     iJob = aJob;
     iFileOpen = EFalse;
     iFlen = 0;
     iLastProgress = 0;
-    rtls_io io;
-    Mem::FillZ(&io, sizeof io);
-    io.ctx = this;
-    io.connect = cb_connect;
-    io.send = cb_send;
-    io.recv = cb_recv;
-    io.close = cb_close;
-    io.entropy = cb_entropy;
-    io.sink = cb_sink;
-    io.progress = cb_progress;
-    io.log = cb_log;
+    rtls_io& io = iIo;
+    // a kept connection belongs to the network that opened it
+    if (rtls_idle(iCtx) && (!iConnUp || iConnIap != aJob->iIap))
+        DropConn();
 
     // certificate time: the phone's UTC clock (the core uses the build
     // date instead when the clock is earlier than that)
@@ -639,8 +664,10 @@ void CWorker::RunJob(TJob* aJob)
         CopyZ(aJob->iMsg, sizeof aJob->iMsg, "out of memory");
     }
     // a network-level failure may mean the connection is gone
-    if (code == RTLS_E_IO || code == RTLS_E_TIMEOUT || code == RTLS_E_NET)
+    if (code == RTLS_E_IO || code == RTLS_E_TIMEOUT || code == RTLS_E_NET) {
+        DropConn();
         StopNet();
+    }
     aJob->iState = code == RTLS_OK ? ST_DONE : code == RTLS_E_CANCEL ? ST_CANCELLED : ST_FAILED;
     iJob = NULL;
 }
@@ -672,6 +699,7 @@ static TInt WorkerMain(TAny*)
     if (err == KErrNone && (!w->iCtx || !w->iFbuf)) err = KErrNoMemory;
     if (err == KErrNone) {
         rtls_init(w->iCtx);
+        w->SetupIo();
         TUint32 seed[4] = { User::FastCounter(), Math::Random(), User::TickCount(), (TUint32)w };
         rtls_entropy_add(w->iCtx, seed, sizeof seed);
         LogNum(&w->iFs, "worker up, ctx bytes", (TInt)rtls_ctx_size());
@@ -698,6 +726,7 @@ static TInt WorkerMain(TAny*)
         }
         w->RunJob(j);
     }
+    w->DropConn();
     w->StopNet();
     w->iSs.Close();
     w->iTimer.Close();
@@ -1014,6 +1043,8 @@ static PyObject* rt_shutdown(PyObject*, PyObject*)
     return Py_None;
 }
 
+#include "jparse.inc"
+
 static const PyMethodDef retrotls_methods[] = {
     {"start", (PyCFunction)rt_start, METH_VARARGS, NULL},
     {"request", (PyCFunction)rt_request, METH_VARARGS, NULL},
@@ -1026,6 +1057,7 @@ static const PyMethodDef retrotls_methods[] = {
     {"log", (PyCFunction)rt_log, METH_VARARGS, NULL},
     {"version", (PyCFunction)rt_version, METH_VARARGS, NULL},
     {"shutdown", (PyCFunction)rt_shutdown, METH_VARARGS, NULL},
+    {"jloads", (PyCFunction)rt_jloads, METH_VARARGS, NULL},
     {NULL, NULL, 0, NULL}
 };
 

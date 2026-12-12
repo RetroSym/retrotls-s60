@@ -12,7 +12,8 @@
 extern "C" {
 #endif
 
-#define RTLS_VERSION "0.2.0"
+#define RTLS_VERSION "0.4.0"
+#define RTLS_SESS_N 4   /* TLS sessions remembered for resumption */
 
 /* result codes (rtls_result.code) */
 #define RTLS_OK            0
@@ -124,6 +125,17 @@ int rtls_get(rtls_ctx *c, const char *url, const rtls_io *io,
 int rtls_request(rtls_ctx *c, const char *url, const rtls_req *req,
 	const rtls_io *io, unsigned long now_days, unsigned long now_secs,
 	rtls_result *res);
+
+/* 0.4.0: the ctx keeps ONE idle TLS connection after a response that was
+ * read completely (content-length / last chunk, no "Connection: close"), and
+ * the next request to the same host:port reuses it. If a reused connection
+ * fails before any response byte, the request is retried once on a new one.
+ * A connection idle for more than ~25 s is not reused. Call rtls_drop() to
+ * close it (idle timer, other network, shutdown); io is the same io struct
+ * (only close() is used). TLS sessions are remembered per host to resume. */
+void rtls_drop(rtls_ctx *c, const rtls_io *io);
+/* 1 if an idle connection is held */
+int rtls_idle(const rtls_ctx *c);
 
 /* helpers */
 unsigned long rtls_days_from_civil(int y, int m, int d);
