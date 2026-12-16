@@ -230,7 +230,7 @@ With RetroTLS:
 
 1. `try: import retrotls except: retrotls = None`. When it loads, use direct HTTPS
    and keep the relay as the fallback (no pyd, or a TLS error the relay could avoid).
-2. `refresh()`: `retrotls.start("https://manojanasuri16.github.io/RetroArchive/catalog.txt",
+2. `refresh()`: `retrotls.start("https://retrosym.github.io/RetroArchive/catalog.txt",
    CFG_DIR + "catalog.new", self.cfg["apid"])`, then poll with `e32.ao_sleep` and read the
    file. Passing the same `apid` RetroStore already chose (`setup_ap`) means no second prompt.
 3. `fetch(e)`: `retrotls.start(e.url, path, apid)` (the catalogue URLs are already
