@@ -272,6 +272,10 @@ With RetroTLS:
 `0xE7A3D5F3` = retrotls.pyd, `0xE7A3D5F4` = RetroTLS-test app and SIS,
 `0xE7A3D5F5` = reserved for a standalone RetroTLS library SIS.
 
+## Credit
+
+If you build on this, a link back to this repository is appreciated.
+
 ## Licence
 
 MIT, see `LICENSE` (own code). BearSSL is MIT, (c) 2016 Thomas Pornin,
