@@ -20,7 +20,7 @@ LOG = ROOT + "retrotls_log.txt"
 
 # (label, url, file name, expected size: >0 exact, 0 any non-empty, -1 must fail)
 TESTS = [
-    ("catalog.txt", "https://manojanasuri16.github.io/RetroArchive/catalog.txt",
+    ("catalog.txt", "https://retrosym.github.io/RetroArchive/catalog.txt",
      "retrotls_catalog.txt", 0),
     ("RetroCamKey.sis (302 redirect)",
      "https://github.com/manojanasuri16/RetroCamKey/releases/download/v0.1.0/RetroCamKey.sis",

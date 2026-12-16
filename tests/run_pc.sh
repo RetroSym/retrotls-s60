@@ -10,7 +10,7 @@ ok() { pass=$((pass+1)); echo "PASS $*"; }
 bad() { fail=$((fail+1)); echo "FAIL $*"; }
 
 # 1. catalog.txt (github.io, ISRG Root X1 chain)
-if $B https://manojanasuri16.github.io/RetroArchive/catalog.txt "$O/catalog.txt" >/dev/null 2>"$O/catalog.log"; then
+if $B https://retrosym.github.io/RetroArchive/catalog.txt "$O/catalog.txt" >/dev/null 2>"$O/catalog.log"; then
   ok "catalog.txt: $(wc -c <"$O/catalog.txt") bytes, first line: $(head -1 "$O/catalog.txt")"
 else bad "catalog.txt: $(tail -1 "$O/catalog.log")"; fi
 
@@ -28,12 +28,12 @@ if $B https://github.com/manojanasuri16 "$O/chunked.html" >/dev/null 2>"$O/chunk
 else bad "chunked body"; fi
 
 # 4. clock before the build date: certificates checked at the build date
-if $B -t 2010-01-01 https://manojanasuri16.github.io/RetroArchive/catalog.txt "$O/t2010.txt" >/dev/null 2>"$O/t2010.log" &&
+if $B -t 2010-01-01 https://retrosym.github.io/RetroArchive/catalog.txt "$O/t2010.txt" >/dev/null 2>"$O/t2010.log" &&
    grep -q "before the build date" "$O/t2010.log"; then ok "clock in 2010 -> build date used"
 else bad "clock in 2010"; fi
 
 # 5. (0.2.0) Range GET: 206 with exactly the asked bytes, equal to the full file's
-if $B -H "Range: bytes=100-1123" https://manojanasuri16.github.io/RetroArchive/catalog.txt "$O/range.txt" >"$O/range.out" 2>"$O/range.log" &&
+if $B -H "Range: bytes=100-1123" https://retrosym.github.io/RetroArchive/catalog.txt "$O/range.txt" >"$O/range.out" 2>"$O/range.log" &&
    grep -q "http=206" "$O/range.out" && [ "$(wc -c <"$O/range.txt")" = 1024 ] &&
    [ "$(tail -c +101 "$O/catalog.txt" | head -c 1024 | sha256sum)" = "$(sha256sum <"$O/range.txt")" ]; then
   ok "Range GET: 206, 1024 bytes, same as the full file"
@@ -55,7 +55,7 @@ if $B -H "User-Agent: RetroYTM-test" https://i.ytimg.com/vi/dQw4w9WgXcQ/default.
 else bad "i.ytimg.com: $(tail -1 "$O/thumb.log")"; fi
 
 # 8. (0.4.0) keep-alive: 3 sequential GETs to one host = 1 TCP connect
-CU=https://manojanasuri16.github.io/RetroArchive/catalog.txt
+CU=https://retrosym.github.io/RetroArchive/catalog.txt
 r=$($B $CU "$O/k1" $CU "$O/k2" $CU "$O/k3" 2>"$O/k.log" | grep '^code=' | tail -1)
 if echo "$r" | grep -q "^code=0 .*connects=1$" && [ "$(grep -c 'reused connection to' "$O/k.log")" = 2 ] &&
    cmp -s "$O/k1" "$O/catalog.txt" && cmp -s "$O/k3" "$O/catalog.txt"; then ok "keep-alive: 3 GETs, 1 connect, 2 reused"
@@ -70,7 +70,7 @@ grep -q "session resumed" "$O/s.log" && ok "TLS session resumed on the forced re
 
 # 10. (0.4.0) another host -> a new connection (and the old one is dropped)
 r=$($B $CU "$O/h1" https://github.com/manojanasuri16 "$O/h2" 2>"$O/h.log" | grep '^code=' | tail -1)
-if echo "$r" | grep -q "^code=0 .*connects=2$" && grep -q "dropping idle connection to manojanasuri16" "$O/h.log"; then
+if echo "$r" | grep -q "^code=0 .*connects=2$" && grep -q "dropping idle connection to retrosym" "$O/h.log"; then
   ok "different host: new connection"
 else bad "different host: $r"; fi
 
@@ -85,10 +85,10 @@ must_fail 54 "expired.badssl.com" https://expired.badssl.com/
 must_fail 62 "untrusted-root.badssl.com" https://untrusted-root.badssl.com/
 must_fail 62 "self-signed.badssl.com" https://self-signed.badssl.com/
 must_fail 56 "wrong.host.badssl.com" https://wrong.host.badssl.com/
-must_fail 56 "SNI/name mismatch (github.io name, github.com server)" -c github.com https://manojanasuri16.github.io/RetroArchive/catalog.txt
+must_fail 56 "SNI/name mismatch (github.io name, github.com server)" -c github.com https://retrosym.github.io/RetroArchive/catalog.txt
 IP=$(getent ahostsv4 github.com | head -1 | cut -d' ' -f1)
-[ -n "$IP" ] && must_fail 56 "name mismatch via IP $IP" -c "$IP" https://manojanasuri16.github.io/RetroArchive/catalog.txt
-must_fail 54 "clock in 2040 (leaf expired)" -t 2040-01-01 https://manojanasuri16.github.io/RetroArchive/catalog.txt
+[ -n "$IP" ] && must_fail 56 "name mismatch via IP $IP" -c "$IP" https://retrosym.github.io/RetroArchive/catalog.txt
+must_fail 54 "clock in 2040 (leaf expired)" -t 2040-01-01 https://retrosym.github.io/RetroArchive/catalog.txt
 
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]
