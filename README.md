@@ -1,7 +1,7 @@
 # RetroTLS
 
-HTTPS (TLS 1.2) downloads for Python for S60 1.4.5 on S60 3rd Edition phones
-(Nokia N79, FP2, and Nokia N82, FP1). The phones' own TLS stack cannot talk to
+HTTPS (TLS 1.2) downloads for Python for S60 1.4.5 on S60v3 phones
+(FP2 and FP1; the N79 and N82 are the ones tested). The phones' own TLS stack cannot talk to
 today's servers, so RetroTLS brings its own: [BearSSL](https://www.bearssl.org/)
 0.6, a small HTTP/1.1 client and six embedded root certificates, packed into a
 native Python module, `retrotls.pyd`. With it, PyS60 apps such as RetroStore
